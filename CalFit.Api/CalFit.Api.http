@@ -1,0 +1,142 @@
+@CalFit_Api_HostAddress = https://localhost:7200
+@token = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwOi8vc2NoZW1hcy54bWxzb2FwLm9yZy93cy8yMDA1LzA1L2lkZW50aXR5L2NsYWltcy9uYW1laWRlbnRpZmllciI6IjEiLCJodHRwOi8vc2NoZW1hcy54bWxzb2FwLm9yZy93cy8yMDA1LzA1L2lkZW50aXR5L2NsYWltcy9uYW1lIjoiUmhlaSIsImh0dHA6Ly9zY2hlbWFzLnhtbHNvYXAub3JnL3dzLzIwMDUvMDUvaWRlbnRpdHkvY2xhaW1zL2VtYWlsYWRkcmVzcyI6InJoZWlAZXhhbXBsZS5jb20iLCJleHAiOjE3OTE0Nzc3MTUsImlzcyI6IkNhbEZpdC5BcGkiLCJhdWQiOiJDYWxGaXQuQXBpIn0.-KN4LdOqrxfeNl0exxLEgEq-sBKUCCSHMUGCzx-U5oo
+
+
+# AUTHENTICATION
+
+
+### Register
+POST {{CalFit_Api_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "name": "Rhei",
+  "email": "rhei@example.com",
+  "password": "Password123"
+}
+
+###
+
+### Login
+POST {{CalFit_Api_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "rhei@example.com",
+  "password": "Password123"
+}
+
+
+# PROFILE
+
+
+### Get Profile
+GET {{CalFit_Api_HostAddress}}/api/profile
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+### Update Profile
+PUT {{CalFit_Api_HostAddress}}/api/profile
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Rhei",
+  "calorieGoal": 2500,
+  "proteinGoal": 130,
+  "carbsGoal": 300,
+  "fatGoal": 70
+}
+
+
+####
+# MEALS
+####
+
+### Add Meal
+POST {{CalFit_Api_HostAddress}}/api/meals
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "foodName": "Chicken Adobo",
+  "mealType": "Lunch",
+  "weightGrams": 385,
+  "calories": 620,
+  "proteinGrams": 31,
+  "carbsGrams": 72,
+  "fatGrams": 23
+}
+
+###
+
+### Get Today's Meals
+GET {{CalFit_Api_HostAddress}}/api/meals
+Authorization: Bearer {{token}}
+Accept: application/json
+
+
+###
+# DASHBOARD
+###
+
+### Get Dashboard
+GET {{CalFit_Api_HostAddress}}/api/dashboard
+Authorization: Bearer {{token}}
+Accept: application/json
+
+
+### Add a test meal
+POST https://localhost:7200/api/meals
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "foodName": "Chicken Adobo",
+  "mealType": "Lunch",
+  "weightGrams": 250,
+  "calories": 420,
+  "proteinGrams": 35,
+  "carbsGrams": 12,
+  "fatGrams": 25
+}
+
+
+### Get dashboard summary
+GET https://localhost:7200/api/dashboard
+Authorization: Bearer {{token}}
+
+
+### Register another user
+POST {{CalFit_Api_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "name": "CalFit Test User",
+  "email": "calfit.test2@example.com",
+  "password": "TestPassword123!"
+}
+
+### Login with new account
+POST {{CalFit_Api_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "calfit.test2@example.com",
+  "password": "TestPassword123!"
+}
+
+### Test HTTP
+GET http://localhost:5206/api/profile
+
+### Register another user
+POST http://localhost:5206/api/auth/register
+Content-Type: application/json
+
+{
+  "name": "CalFit User 4",
+  "email": "calfituser4@example.com",
+  "password": "SecurePass123!"
+}
