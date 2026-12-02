@@ -1,4 +1,4 @@
-﻿namespace CalFit.Api.Models
+namespace CalFit.Api.Models
 {
     public class DashboardSummary
     {
@@ -14,6 +14,8 @@
 
         public double FatGrams { get; set; }
 
+        public int MissingNutritionMeals { get; set; }
+        public List<NutrientAmount> NutrientTotals { get; set; } = new();
         public int MealCount { get; set; }
     }
 }

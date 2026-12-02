@@ -1,0 +1,26 @@
+name: Nutrition backend
+on:
+  push:
+    branches: [feat/calfitbot-weight-nutrition]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.401'
+      - run: dotnet run --project tests/CalFit.Nutrition.Tests
+      - run: dotnet tool restore
+      - run: dotnet tool run dotnet-ef migrations has-pending-model-changes --project CalFit.Api/CalFit.Api.csproj
+      - run: mkdir -p artifacts
+      - run: dotnet tool run dotnet-ef migrations script --idempotent --project CalFit.Api/CalFit.Api.csproj --output artifacts/migrations.sql
+      - run: dotnet publish CalFit.Api/CalFit.Api.csproj -c Release -p:UseAppHost=false -o artifacts/backend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CalFit-nutrition-backend
+          path: artifacts/

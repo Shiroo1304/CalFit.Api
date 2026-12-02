@@ -1,4 +1,4 @@
-﻿
+
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using CalFit.Api.Services;
@@ -75,8 +75,8 @@ public class MealsController : ControllerBase
 
     // POST /api/meals
     [HttpPost]
-    public ActionResult<Meal> AddMeal(
-        [FromBody] CreateMealRequest request)
+    public async Task<ActionResult<Meal>> AddMeal(
+        [FromBody] CreateMealRequest request, CancellationToken cancellationToken)
     {
         int? userId = GetCurrentUserId();
 
@@ -100,12 +100,16 @@ public class MealsController : ControllerBase
 
         try
         {
-            var meal = _mealService.Add(
+            var meal = await _mealService.AddAsync(
                 request,
-                userId.Value);
+                userId.Value, cancellationToken);
 
             return Ok(meal);
         }
+        catch (ScanConflictException ex) { return Conflict(new { message = ex.Message }); }
+        catch (InvalidOperationException) { return StatusCode(503, "USDA is not configured."); }
+        catch (InvalidDataException ex) { return UnprocessableEntity(ex.Message); }
+        catch (HttpRequestException) { return StatusCode(502, "USDA reference is unavailable. Meal was not saved."); }
         catch (ArgumentException ex)
         {
             return BadRequest(new

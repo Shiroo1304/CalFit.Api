@@ -17,7 +17,7 @@ namespace CalFit.Api.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.0")
+                .HasAnnotation("ProductVersion", "10.0.12")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -40,7 +40,8 @@ namespace CalFit.Api.Migrations
                         .HasColumnType("float");
 
                     b.Property<DateTime>("CreateAT")
-                        .HasColumnType("datetime2");
+                        .HasColumnType("datetime2")
+                        .HasJsonPropertyName("createAT");
 
                     b.Property<double>("FatGrams")
                         .HasColumnType("float");
@@ -56,8 +57,15 @@ namespace CalFit.Api.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("NutritionJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<double>("ProteinGrams")
                         .HasColumnType("float");
+
+                    b.Property<string>("ScanId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<int>("UserId")
                         .HasColumnType("int");
@@ -68,6 +76,10 @@ namespace CalFit.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("UserId", "ScanId")
+                        .IsUnique()
+                        .HasFilter("[ScanId] IS NOT NULL");
 
                     b.ToTable("Meals");
                 });

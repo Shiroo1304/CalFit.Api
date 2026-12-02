@@ -1,7 +1,9 @@
-﻿namespace CalFit.Api.DTOs
+namespace CalFit.Api.DTOs
 {
     public class CreateMealRequest
     {
+        public int? FdcId { get; set; }
+        public string? ScanId { get; set; }
         public string FoodName { get; set; }  = String.Empty;
         public string MealType { get; set; }  = String.Empty;
         public double WeightGrams { get; set; } 

@@ -1,4 +1,4 @@
-﻿
+
 using CalFit.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -11,17 +11,18 @@ namespace CalFit.Api.Controllers;
 public class FoodAiController : ControllerBase
 {
     private readonly FoodAiService _foodAi;
+    private readonly UsdaFoodService _usda;
 
-    public FoodAiController(FoodAiService foodAi)
+    public FoodAiController(FoodAiService foodAi, UsdaFoodService usda)
     {
-        _foodAi = foodAi;
+        _foodAi = foodAi; _usda = usda;
     }
 
     [HttpPost("analyze-food")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<IActionResult> AnalyzeFood(
         [FromForm] IFormFile image,
-        [FromForm] double? weightGrams)
+        [FromForm] double? weightGrams, CancellationToken cancellationToken)
     {
         if (image == null || image.Length == 0)
             return BadRequest("Please upload a food image.");
@@ -39,7 +40,7 @@ public class FoodAiController : ControllerBase
                 "Only JPEG, PNG, and WebP images are supported.");
         }
 
-        if (weightGrams.HasValue &&
+        if (!weightGrams.HasValue ||
             (!double.IsFinite(weightGrams.Value) ||
              weightGrams.Value <= 0 ||
              weightGrams.Value > 10000))
@@ -48,14 +49,14 @@ public class FoodAiController : ControllerBase
         }
 
         await using var stream = new MemoryStream();
-        await image.CopyToAsync(stream);
+        await image.CopyToAsync(stream, cancellationToken);
 
         try
         {
             var result = await _foodAi.AnalyzeAsync(
                 stream.ToArray(),
                 mimeType,
-                weightGrams);
+                weightGrams, cancellationToken);
 
             if (!result.IsFood)
                 return UnprocessableEntity(
@@ -63,6 +64,12 @@ public class FoodAiController : ControllerBase
 
             return Ok(result);
         }
+        catch (KeyNotFoundException ex) { return UnprocessableEntity(ex.Message); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return StatusCode(504, "Nutrition provider timed out."); }
+        catch (InvalidOperationException) { return StatusCode(503, "Nutrition provider is not configured."); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        { Response.Headers.RetryAfter = "60"; return StatusCode(503, "Nutrition provider rate limit reached. Try again later."); }
         catch (HttpRequestException)
         {
             return StatusCode(502,
@@ -73,5 +80,22 @@ public class FoodAiController : ControllerBase
             return StatusCode(500,
                 "Unable to analyze this image.");
         }
+    }
+    [HttpGet("foods")]
+    public async Task<IActionResult> Search([FromQuery] string query, CancellationToken ct)
+    {
+        try { return Ok(await _usda.SearchAsync(query, ct)); }
+        catch (ArgumentException ex) { return BadRequest(ex.Message); }
+        catch (HttpRequestException) { return StatusCode(502, "USDA is unavailable."); }
+        catch (InvalidOperationException) { return StatusCode(503, "USDA is not configured."); }
+    }
+    [HttpGet("nutrition/{fdcId:int}")]
+    public async Task<IActionResult> Nutrition(int fdcId, [FromQuery] double weightGrams, CancellationToken ct)
+    {
+        try { return Ok((await _usda.GetAsync(fdcId, ct)).Scale(weightGrams)); }
+        catch (ArgumentException ex) { return BadRequest(ex.Message); }
+        catch (InvalidDataException ex) { return UnprocessableEntity(ex.Message); }
+        catch (HttpRequestException) { return StatusCode(502, "USDA is unavailable."); }
+        catch (InvalidOperationException) { return StatusCode(503, "USDA is not configured."); }
     }
 }

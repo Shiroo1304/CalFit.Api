@@ -1,4 +1,4 @@
-﻿
+
 using CalFit.Api.Models;
 using CalFit.Api.DTOs;
 using CalFit.Api.Data;
@@ -9,10 +9,11 @@ namespace CalFit.Api.Services;
 public class MealService
 {
     private readonly CalFitDbContext _context;
+    private readonly UsdaFoodService _usda;
 
-    public MealService(CalFitDbContext context)
+    public MealService(CalFitDbContext context, UsdaFoodService usda)
     {
-        _context = context;
+        _context = context; _usda = usda;
     }
 
     // All meals for one user.
@@ -66,41 +67,56 @@ public class MealService
     }
 
     // Save a meal.
-    public Meal Add(
-        CreateMealRequest request,
-        int userId)
+    public async Task<Meal> AddAsync(CreateMealRequest request, int userId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.FoodName))
-            throw new ArgumentException(
-                "Food name cannot be empty.");
-
-        if (!double.IsFinite(request.WeightGrams) ||
-    request.WeightGrams < 0)
+        if (string.IsNullOrWhiteSpace(request.FoodName)) throw new ArgumentException("Food name cannot be empty.");
+        if (!double.IsFinite(request.WeightGrams) || request.WeightGrams < 0 || request.WeightGrams > 10000)
+            throw new ArgumentException("Invalid food weight.");
+        if (request.ScanId != null && (string.IsNullOrWhiteSpace(request.ScanId) || request.ScanId.Length > 200 || request.ScanId.Any(char.IsControl)))
+            throw new ArgumentException("Invalid robot scan ID.");
+        if (request.ScanId != null)
         {
-            throw new ArgumentException("Weight must be greater than 0");
+            var prior = await _context.Meals.AsNoTracking().FirstOrDefaultAsync(m => m.UserId == userId && m.ScanId == request.ScanId, ct);
+            if (prior != null) return SameSubmission(prior, request);
         }
-
-        if (request.Calories <= 0)
-            throw new ArgumentException(
-                "Calories must be greater than 0.");
-
+        NutritionSnapshot? nutrition = null;
+        if (request.FdcId.HasValue)
+        {
+            // Never trust client-supplied nutrient totals or reference values.
+            nutrition = (await _usda.GetAsync(request.FdcId.Value, ct)).Scale(request.WeightGrams);
+        }
+        else
+        {
+            if (request.ScanId != null) throw new ArgumentException("Select a USDA food reference for this robot scan.");
+            if (request.Calories <= 0 || new[] { request.ProteinGrams, request.CarbsGrams, request.FatGrams }.Any(x => !double.IsFinite(x) || x < 0))
+                throw new ArgumentException("Enter positive calories and valid nonnegative macros.");
+        }
         var meal = new Meal
         {
-            UserId = userId,
-            FoodName = request.FoodName.Trim(),
-            MealType = request.MealType,
-            WeightGrams = request.WeightGrams,
-            Calories = request.Calories,
-            ProteinGrams = request.ProteinGrams,
-            CarbsGrams = request.CarbsGrams,
-            FatGrams = request.FatGrams,
+            UserId = userId, ScanId = request.ScanId, FoodName = request.FoodName.Trim(), MealType = request.MealType,
+            WeightGrams = request.WeightGrams, Nutrition = nutrition,
+            Calories = nutrition == null ? request.Calories : (int)Math.Round(nutrition.Value(1008, "kcal") ?? 0),
+            ProteinGrams = nutrition == null ? request.ProteinGrams : nutrition.Value(1003, "g") ?? 0,
+            CarbsGrams = nutrition == null ? request.CarbsGrams : nutrition.Value(1005, "g") ?? 0,
+            FatGrams = nutrition == null ? request.FatGrams : nutrition.Value(1004, "g") ?? 0,
             CreateAT = DateTime.UtcNow
         };
-
         _context.Meals.Add(meal);
-        _context.SaveChanges();
-
+        try { await _context.SaveChangesAsync(ct); }
+        catch (DbUpdateException ex) when (request.ScanId != null && ex.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
+        {
+            _context.Entry(meal).State = EntityState.Detached;
+            var existing = await _context.Meals.AsNoTracking().SingleAsync(m => m.UserId == userId && m.ScanId == request.ScanId, ct);
+            return SameSubmission(existing, request);
+        }
         return meal;
+    }
+    private static Meal SameSubmission(Meal prior, CreateMealRequest request)
+    {
+        if (prior.WeightGrams != request.WeightGrams || prior.Nutrition?.FdcId != request.FdcId
+            || prior.FoodName != request.FoodName.Trim() || prior.MealType != request.MealType)
+            throw new ScanConflictException("This scan was already saved with different meal details.");
+        return prior;
     }
 
     // Delete a meal belonging to the current user.
@@ -119,3 +135,5 @@ public class MealService
         return true;
     }
 }
+
+public sealed class ScanConflictException(string message) : Exception(message);
