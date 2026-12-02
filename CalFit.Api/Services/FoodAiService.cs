@@ -11,12 +11,13 @@ public class FoodAiService
     private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
     private readonly UsdaFoodService _usda;
+    private readonly ILogger<FoodAiService>? _logger;
 
     public FoodAiService(
         HttpClient http,
-        IConfiguration configuration, UsdaFoodService usda)
+        IConfiguration configuration, UsdaFoodService usda, ILogger<FoodAiService>? logger = null)
     {
-        _http = http; _usda = usda;
+        _http = http; _usda = usda; _logger = logger;
         _configuration = configuration;
     }
 
@@ -93,27 +94,13 @@ public class FoodAiService
                 $"Groq returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
-        using var document = JsonDocument.Parse(responseJson);
-
-        string outputText = document.RootElement
-            .GetProperty("choices")[0]
-            .GetProperty("message")
-            .GetProperty("content")
-            .GetString()
-            ?? throw new InvalidOperationException(
-                "Groq returned an empty response.");
-
-        var result = JsonSerializer.Deserialize<FoodIdentification>(
-            outputText,
-            new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            });
-
+        var result = ParseIdentification(responseJson, _logger);
         if (result == null) throw new InvalidDataException("Unable to read food identification.");
         if (!result.IsFood) return new FoodAnalysisResult { IsFood = false };
+        _logger?.LogInformation("Food identified; starting USDA lookup.");
         var matches = await _usda.SearchAsync(string.IsNullOrWhiteSpace(result.SearchQuery) ? result.FoodName : result.SearchQuery, cancellationToken);
         if (matches.Count == 0) throw new KeyNotFoundException("No USDA reference found. Try a clearer image or a different food description.");
+        _logger?.LogInformation("USDA search completed with {Count} candidates.", matches.Count);
         var nutrition = (await _usda.GetAsync(matches[0].FdcId, cancellationToken)).Scale(weightGrams.Value);
         return new FoodAnalysisResult
         {
@@ -123,6 +110,46 @@ public class FoodAiService
             ProteinGrams = nutrition.Value(1003, "g") ?? 0, CarbsGrams = nutrition.Value(1005, "g") ?? 0, FatGrams = nutrition.Value(1004, "g") ?? 0
         };
     }
+    public static FoodIdentification ParseIdentification(string responseJson, ILogger<FoodAiService>? logger = null)
+    {
+        try
+        {
+            using var envelope = JsonDocument.Parse(responseJson);
+            if (!envelope.RootElement.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+                throw new InvalidDataException("Groq returned no food identification choices.");
+            var choice = choices[0];
+            string? finish = choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null;
+            string? output = choice.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object
+                && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String ? content.GetString() : null;
+            logger?.LogInformation("Groq response: finish reason {Finish}; visible content length {Length}.", finish, output?.Length ?? 0);
+            if (finish == "length") throw new InvalidDataException("Groq output was truncated. Review the model reasoning/output-token settings and quota.");
+            if (string.IsNullOrWhiteSpace(output)) throw new InvalidDataException("Groq returned no visible food identification JSON. Check the model output/reasoning settings.");
+            output = output.Trim();
+            if (output.StartsWith("```", StringComparison.Ordinal) && output.EndsWith("```", StringComparison.Ordinal))
+            {
+                int newline = output.IndexOf('\n');
+                if (newline >= 0) output = output[(newline + 1)..^3].Trim();
+            }
+            using var body = JsonDocument.Parse(output);
+            if (body.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Groq did not return a food identification object.");
+            var properties = body.RootElement.EnumerateObject().ToList();
+            var foodFlag = properties.FirstOrDefault(p => p.Name.Equals("isFood", StringComparison.OrdinalIgnoreCase));
+            if (foodFlag.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Groq response is missing a valid isFood boolean.");
+            var identification = JsonSerializer.Deserialize<FoodIdentification>(output, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? throw new InvalidDataException("Unable to read food identification.");
+            if (identification.IsFood && string.IsNullOrWhiteSpace(identification.FoodName))
+                throw new InvalidDataException("Groq identified food but did not provide its name.");
+            return identification;
+        }
+        catch (JsonException ex)
+        {
+            logger?.LogWarning("Groq returned invalid identification JSON at line {Line}, byte {Byte}.", ex.LineNumber, ex.BytePositionInLine);
+            throw new InvalidDataException("Groq returned invalid food identification JSON. Try again or check the model's JSON support.");
+        }
+    }
+
 }
 public sealed class FoodIdentification
 {

@@ -107,6 +107,14 @@ Test("explicit null USDA amount is unavailable rather than a parser failure", ()
     using var doc=JsonDocument.Parse(fixture.Replace("\"amount\":10}", "\"amount\":null}"));
     Assert(UsdaFoodService.ParseReference(doc.RootElement).Scale(100).Value(1003,"g")==null);return Task.CompletedTask;
 });
+Test("Groq fenced JSON is accepted; truncated, empty and invalid schemas are rejected", async () =>
+{
+    string Envelope(string? output, string finish = "stop") => JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = finish, message = new { content = output } } } });
+    Assert(FoodAiService.ParseIdentification(Envelope("```json\n{\"isFood\":true,\"foodName\":\"Rice\"}\n```" )).FoodName == "Rice");
+    foreach (string text in new[] { Envelope(null), Envelope(""), Envelope("{}"), Envelope("[]"), Envelope("not JSON"), Envelope("{\"isFood\":true}"), Envelope("{\"isFood\":false}", "length") })
+        await Throws<InvalidDataException>(() => Task.FromResult(FoodAiService.ParseIdentification(text)));
+    Assert(!FoodAiService.ParseIdentification(Envelope("{\"isFood\":false}")).IsFood);
+});
 int failed=0;foreach(var (name,action) in tests){try{await action();Console.WriteLine("PASS "+name);}catch(Exception ex){failed++;Console.WriteLine("FAIL "+name+"\n"+ex);}}
 Console.WriteLine($"{tests.Count-failed}/{tests.Count} passed");return failed==0?0:1;
 static HttpResponseMessage Json(string text)=>new(HttpStatusCode.OK){Content=new StringContent(text,Encoding.UTF8,"application/json")};

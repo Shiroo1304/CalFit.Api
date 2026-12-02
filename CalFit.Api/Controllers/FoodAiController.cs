@@ -12,10 +12,11 @@ public class FoodAiController : ControllerBase
 {
     private readonly FoodAiService _foodAi;
     private readonly UsdaFoodService _usda;
+    private readonly ILogger<FoodAiController>? _logger;
 
-    public FoodAiController(FoodAiService foodAi, UsdaFoodService usda)
+    public FoodAiController(FoodAiService foodAi, UsdaFoodService usda, ILogger<FoodAiController>? logger = null)
     {
-        _foodAi = foodAi; _usda = usda;
+        _foodAi = foodAi; _usda = usda; _logger = logger;
     }
 
     [HttpPost("analyze-food")]
@@ -64,6 +65,8 @@ public class FoodAiController : ControllerBase
 
             return Ok(result);
         }
+        catch (InvalidDataException ex)
+        { _logger?.LogWarning("Food identification/reference data rejected: {Reason}", ex.Message); return StatusCode(502, ex.Message); }
         catch (KeyNotFoundException ex) { return UnprocessableEntity(ex.Message); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { return StatusCode(504, "Nutrition provider timed out."); }
@@ -75,8 +78,9 @@ public class FoodAiController : ControllerBase
             return StatusCode(502,
                 "Food analysis provider is unavailable.");
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger?.LogError(ex, "Food analysis failed after request submission.");
             return StatusCode(500,
                 "Unable to analyze this image.");
         }
