@@ -10,21 +10,21 @@ public class FoodAiService
 {
     private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
-    private readonly UsdaFoodService _usda;
+    private readonly NutritionEstimateProtector _estimates;
     private readonly ILogger<FoodAiService>? _logger;
 
     public FoodAiService(
         HttpClient http,
-        IConfiguration configuration, UsdaFoodService usda, ILogger<FoodAiService>? logger = null)
+        IConfiguration configuration, NutritionEstimateProtector estimates, ILogger<FoodAiService>? logger = null)
     {
-        _http = http; _usda = usda; _logger = logger;
+        _http = http; _estimates = estimates; _logger = logger;
         _configuration = configuration;
     }
 
     public async Task<FoodAnalysisResult> AnalyzeAsync(
         byte[] imageBytes,
         string mimeType,
-        double? weightGrams = null, CancellationToken cancellationToken = default)
+        double? weightGrams = null, CancellationToken cancellationToken = default, string owner = "")
     {
         string apiKey = _configuration["Groq:ApiKey"]
             ?? throw new InvalidOperationException(
@@ -38,9 +38,12 @@ public class FoodAiService
 
         if (weightGrams is not > 0 || !double.IsFinite(weightGrams.Value) || weightGrams > 10000)
             throw new ArgumentException("A positive measured food weight is required.");
-        string prompt = "Identify the main food in this image, including Filipino dishes. Do not estimate weight or nutrients. " +
-            "Return only valid JSON: isFood (boolean), foodName (string), searchQuery (short English USDA food description including cooked/raw preparation), confidence (string), notes (string). " +
-            "For a mixed dish identify the closest whole-dish description and explain uncertainty. If not food, isFood=false.";
+        if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("An authenticated user is required.");
+        string prompt = "Identify food in this image, including Filipino dishes. The measured edible portion weighs " +
+            weightGrams.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + " grams. Do not estimate or change its weight. " +
+            "Estimate calories, protein, carbs and fat FOR THIS MEASURED PORTION. Return ONLY JSON with: " +
+            "isFood (boolean), foodName (string), calories (number or null), proteinGrams (number or null), carbsGrams (number or null), fatGrams (number or null), confidence (string), notes (string). " +
+            "Use null for unavailable values, not zero. No markdown. If not food, isFood=false. Keep notes short.";
 
         var requestBody = new
         {
@@ -97,15 +100,25 @@ public class FoodAiService
         var result = ParseIdentification(responseJson, _logger);
         if (result == null) throw new InvalidDataException("Unable to read food identification.");
         if (!result.IsFood) return new FoodAnalysisResult { IsFood = false };
-        _logger?.LogInformation("Food identified; starting USDA lookup.");
-        var matches = await _usda.SearchAsync(string.IsNullOrWhiteSpace(result.SearchQuery) ? result.FoodName : result.SearchQuery, cancellationToken);
-        if (matches.Count == 0) throw new KeyNotFoundException("No USDA reference found. Try a clearer image or a different food description.");
-        _logger?.LogInformation("USDA search completed with {Count} candidates.", matches.Count);
-        var nutrition = (await _usda.GetAsync(matches[0].FdcId, cancellationToken)).Scale(weightGrams.Value);
+        double? Per100(double? amount)
+        {
+            if (amount.HasValue && (!double.IsFinite(amount.Value) || amount < 0 || amount > 1000000))
+                throw new InvalidDataException("Groq returned an invalid nutrient estimate.");
+            return amount * 100d / weightGrams.Value;
+        }
+        var nutrition = new NutritionSnapshot
+        {
+            EstimateId = Guid.NewGuid().ToString("N"), Source = "Groq Vision", Description = result.FoodName, DataType = "AI estimate",
+            MatchWarning = "AI-estimated nutrition for a measured portion. Values may differ from the actual recipe and preparation.",
+            Nutrients = new() { new(1008,"Energy","kcal",Per100(result.Calories)), new(1003,"Protein","g",Per100(result.ProteinGrams)),
+                new(1005,"Carbohydrate","g",Per100(result.CarbsGrams)), new(1004,"Total fat","g",Per100(result.FatGrams)) }
+        }.Scale(weightGrams.Value);
+        nutrition = nutrition with { AnalysisToken = _estimates.Issue(nutrition, owner) };
+        _logger?.LogInformation("Groq portion estimate parsed; returning nutrition without a USDA lookup.");
         return new FoodAnalysisResult
         {
             IsFood = true, FoodName = result.FoodName, WeightGrams = weightGrams.Value, Confidence = result.Confidence,
-            Notes = result.Notes, Nutrition = nutrition, Matches = matches,
+            Notes = result.Notes, Nutrition = nutrition, Matches = new(),
             Calories = (int)Math.Round(nutrition.Value(1008, "kcal") ?? 0),
             ProteinGrams = nutrition.Value(1003, "g") ?? 0, CarbsGrams = nutrition.Value(1005, "g") ?? 0, FatGrams = nutrition.Value(1004, "g") ?? 0
         };
@@ -156,6 +169,10 @@ public sealed class FoodIdentification
     public bool IsFood { get; set; }
     public string FoodName { get; set; } = "";
     public string SearchQuery { get; set; } = "";
+    public double? Calories { get; set; }
+    public double? ProteinGrams { get; set; }
+    public double? CarbsGrams { get; set; }
+    public double? FatGrams { get; set; }
     public string Confidence { get; set; } = "";
     public string Notes { get; set; } = "";
 }

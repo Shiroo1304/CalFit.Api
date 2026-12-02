@@ -8,6 +8,7 @@ using CalFit.Api.DTOs;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.DataProtection;
 
 var tests = new List<(string, Func<Task>)>();
 void Test(string name, Func<Task> action) => tests.Add((name, action));
@@ -26,6 +27,7 @@ string fixture = """
 """;
 NutritionSnapshot Reference() { using var doc=JsonDocument.Parse(fixture); return UsdaFoodService.ParseReference(doc.RootElement); }
 var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["Usda:ApiKey"]="test-only-key",["Groq:ApiKey"]="test-only-key",["Groq:Model"]="test-model" }).Build();
+var estimates = new NutritionEstimateProtector(new EphemeralDataProtectionProvider());
 Test("385g scales every nutrient from per-100g references without changing units", () =>
 {
     var scaled=Reference().Scale(385);
@@ -62,19 +64,21 @@ Test("USDA transport puts API key in header, caches reference and preserves sour
     var a=await service.GetAsync(123,default);var b=await service.GetAsync(123,default);
     Assert(requests==1 && a.FdcId==123 && b.Description.Contains("Rice"));
 });
-Test("Groq identifies only; measured grams and USDA supply all nutrition", async () =>
+Test("Groq estimates the measured portion without USDA and preserves unavailable values", async () =>
 {
-    using var usdaHttp=new HttpClient(new Handler(r=>r.RequestUri!.AbsolutePath.EndsWith("search")
-        ? Json("{\"foods\":[{\"fdcId\":123,\"description\":\"Rice\",\"dataType\":\"Foundation\"}]}") : Json(fixture)));
-    var usda=new UsdaFoodService(usdaHttp,config,new MemoryCache(new MemoryCacheOptions()));
     using var groqHttp=new HttpClient(new Handler(r=>
     {
-        string body=r.Content!.ReadAsStringAsync().GetAwaiter().GetResult();Assert(body.Contains("Do not estimate weight or nutrients"));
-        return Json(JsonSerializer.Serialize(new {choices=new[]{new {message=new {content="{\"isFood\":true,\"foodName\":\"Rice\",\"searchQuery\":\"rice cooked\",\"confidence\":\"uncertain\",\"weightGrams\":9999,\"calories\":99999}"}}}}));
+        string body=r.Content!.ReadAsStringAsync().GetAwaiter().GetResult();Assert(body.Contains("FOR THIS MEASURED PORTION"));
+        return Json(JsonSerializer.Serialize(new {choices=new[]{new {message=new {content="{\"isFood\":true,\"foodName\":\"Rice\",\"calories\":385,\"proteinGrams\":38.5,\"carbsGrams\":0,\"fatGrams\":null}"}}}}));
     }));
-    var result=await new FoodAiService(groqHttp,config,usda).AnalyzeAsync(new byte[]{1},"image/jpeg",385);
-    Assert(result.WeightGrams==385 && result.Calories==385 && result.Nutrition!.IsEstimated);
-    await Throws<ArgumentException>(()=>new FoodAiService(groqHttp,config,usda).AnalyzeAsync(new byte[]{1},"image/jpeg",null));
+    var service=new FoodAiService(groqHttp,config,estimates);
+    var result=await service.AnalyzeAsync(new byte[]{1},"image/jpeg",385,default,"1");
+    Assert(result.WeightGrams==385 && result.Calories==385 && result.Nutrition!.Source=="Groq Vision");
+    var reference=estimates.Read(result.Nutrition!.AnalysisToken!,"1",true);
+    Assert(reference.Scale(200).Value(1008,"kcal")==200 && reference.Value(1004,"g")==null && reference.Value(1005,"g")==0);
+    await Throws<ArgumentException>(()=>service.AnalyzeAsync(new byte[]{1},"image/jpeg",null,default,"1"));
+    await Throws<ArgumentException>(()=>Task.FromResult(estimates.Read(result.Nutrition.AnalysisToken!,"2",true)));
+    await Throws<ArgumentException>(()=>Task.FromResult(estimates.Read("tampered", "1",true)));
 });
 Test("server saves canonical nutrients, per-user scan identity and old/manual meals", async () =>
 {
@@ -83,7 +87,7 @@ Test("server saves canonical nutrients, per-user scan identity and old/manual me
     var options=new DbContextOptionsBuilder<CalFitDbContext>().UseSqlite("Data Source=:memory:").Options;
     await using var db=new CalFitDbContext(options); await db.Database.OpenConnectionAsync();await db.Database.EnsureCreatedAsync();
     db.Users.AddRange(new User{Id=1,Name="A",Email="a@example.invalid",PasswordHash="not-a-real-hash"},new User{Id=2,Name="B",Email="b@example.invalid",PasswordHash="not-a-real-hash"});await db.SaveChangesAsync();
-    var service=new MealService(db,usda);
+    var service=new MealService(db,usda,estimates);
     var request=new CreateMealRequest{FdcId=123,ScanId="scan-1",FoodName="Rice",MealType="Lunch",WeightGrams=385,Calories=99999,ProteinGrams=999};
     var meal=await service.AddAsync(request,1);Assert(meal.Calories==385 && meal.ProteinGrams==38.5 && meal.Nutrition!.Value(1089,"mg")==null);
     db.ChangeTracker.Clear();var restored=await db.Meals.SingleAsync();Assert(restored.Nutrition!.Nutrients.Any(n=>n.Id==1185));
@@ -93,6 +97,21 @@ Test("server saves canonical nutrients, per-user scan identity and old/manual me
     var legacy=await service.AddAsync(new(){FoodName="Manual food",WeightGrams=0,Calories=100},1);Assert(legacy.Nutrition==null);
     var summary=DashboardService.NutritionTotals(new(){meal,legacy});
     Assert(summary.Single(n=>n.Id==1089).Amount==null && summary.Single(n=>n.Id==1093).Amount==0 && summary.Single(n=>n.Id==1093).KnownMeals==1);
+});
+Test("Groq meal saves trusted scaled estimates, rejects cross-user tokens, and deduplicates scans", async () =>
+{
+    using var http=new HttpClient(new Handler(_=>throw new Exception("USDA must not be called")));
+    var usda=new UsdaFoodService(http,config,new MemoryCache(new MemoryCacheOptions()));
+    await using var db=new CalFitDbContext(new DbContextOptionsBuilder<CalFitDbContext>().UseSqlite("Data Source=:memory:").Options);
+    await db.Database.OpenConnectionAsync();await db.Database.EnsureCreatedAsync();
+    db.Users.AddRange(new User{Id=1,Name="A",Email="a@example.invalid",PasswordHash="test"},new User{Id=2,Name="B",Email="b@example.invalid",PasswordHash="test"});await db.SaveChangesAsync();
+    var source=Reference() with {Source="Groq Vision", FdcId=0, EstimateId="estimate-1"};
+    var request=new CreateMealRequest{AnalysisToken=estimates.Issue(source,"1"),ScanId="groq-scan",FoodName="Rice",WeightGrams=14,Calories=9999};
+    var service=new MealService(db,usda,estimates);
+    var meal=await service.AddAsync(request,1);Assert(meal.Calories==14 && meal.Nutrition!.Source=="Groq Vision" && meal.Nutrition.AnalysisToken==null);
+    Assert((await service.AddAsync(request,1)).Id==meal.Id && await db.Meals.CountAsync()==1);
+    await Throws<ArgumentException>(()=>service.AddAsync(request,2));
+    request.WeightGrams=15;await Throws<ScanConflictException>(()=>service.AddAsync(request,1));
 });
 Test("recorded live USDA reference parses canonical units and true zero vitamin D", () =>
 {

@@ -1,3 +1,5 @@
+> Current flow: new analyses use Groq estimates for measured HX711 grams, without USDA. Configure `Groq:ApiKey` and a vision-capable `Groq:Model`. Existing USDA endpoints/data remain for compatibility. Meal saves use a user-bound server-protected `analysisToken`, valid for one hour. Re-analyze if expired. Persist/share ASP.NET Data Protection keys across hosted instances. Existing database migration remains required; no new migration is needed for this update. The app sends the analyzed snapshot to CalFitBot TFT only after pressing Analyze Food.
+
 # CalFitBot measured-weight nutrition
 
 ## Deploy matching backend and app

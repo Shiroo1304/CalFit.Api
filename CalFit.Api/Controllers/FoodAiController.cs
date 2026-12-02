@@ -25,6 +25,8 @@ public class FoodAiController : ControllerBase
         [FromForm] IFormFile image,
         [FromForm] double? weightGrams, CancellationToken cancellationToken)
     {
+        string? owner = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrWhiteSpace(owner)) return Unauthorized();
         if (image == null || image.Length == 0)
             return BadRequest("Please upload a food image.");
 
@@ -57,7 +59,7 @@ public class FoodAiController : ControllerBase
             var result = await _foodAi.AnalyzeAsync(
                 stream.ToArray(),
                 mimeType,
-                weightGrams, cancellationToken);
+                weightGrams, cancellationToken, owner);
 
             if (!result.IsFood)
                 return UnprocessableEntity(
