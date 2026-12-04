@@ -92,7 +92,13 @@ public class FoodAiService
         if (!response.IsSuccessStatusCode)
         {
 
-
+            if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            {
+                var limit = FoodProviderRateLimitException.From(response, responseJson);
+                _logger?.LogWarning("Groq HTTP 429 for {Model}: {Category}; Retry-After seconds: {RetrySeconds}; request too large: {RequestTooLarge}.", model, limit.Category, limit.RetrySeconds, limit.RequestTooLarge);
+                throw limit;
+            }
+            _logger?.LogWarning("Groq food analysis returned HTTP {Status} for {Model}.", (int)response.StatusCode, model);
             throw new HttpRequestException(
                 $"Groq returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }

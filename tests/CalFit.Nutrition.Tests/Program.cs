@@ -134,6 +134,34 @@ Test("Groq fenced JSON is accepted; truncated, empty and invalid schemas are rej
         await Throws<InvalidDataException>(() => Task.FromResult(FoodAiService.ParseIdentification(text)));
     Assert(!FoodAiService.ParseIdentification(Envelope("{\"isFood\":false}")).IsFood);
 });
+Test("Groq 429 details reach the existing app without invented retry times or organization IDs", async () =>
+{
+    foreach (var example in new[]{("output tokens per minute (OTPM)", "output-token-per-minute limit"), ("tokens per day (TPD)", "daily token limit"), ("requests per minute (RPM)", "request-per-minute limit")})
+    {
+        using var response=new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter=new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(125));
+        var error=FoodProviderRateLimitException.From(response,JsonSerializer.Serialize(new {error=new {message="org_PRIVATE: " + example.Item1}}));
+        Assert(error.Category==example.Item2 && error.RetrySeconds==125 && !error.UserMessage.Contains("PRIVATE"));
+    }
+    using var unknown=new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+    Assert(FoodProviderRateLimitException.From(unknown,"not JSON").RetrySeconds==null);
+    var oversized=FoodProviderRateLimitException.From(unknown,"{\"error\":{\"message\":\"Request too large on tokens per minute (TPM)\"}}");
+    Assert(oversized.RequestTooLarge && oversized.UserMessage.Contains("Reduce the request"));
+    using var groqHttp=new HttpClient(new Handler(_=>{
+        var response=Json("{\"error\":{\"message\":\"tokens per minute (TPM)\"}}");
+        response.StatusCode=HttpStatusCode.TooManyRequests;
+        response.Headers.RetryAfter=new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(125));return response;
+    }));
+    using var usdaHttp=new HttpClient(new Handler(_=>throw new Exception("Unexpected USDA call")));
+    var controller=new CalFit.Api.Controllers.FoodAiController(new FoodAiService(groqHttp,config,estimates),new UsdaFoodService(usdaHttp,config,new MemoryCache(new MemoryCacheOptions())));
+    var context=new Microsoft.AspNetCore.Http.DefaultHttpContext();
+    context.User=new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]{new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier,"1")},"test"));
+    controller.ControllerContext=new Microsoft.AspNetCore.Mvc.ControllerContext{HttpContext=context};
+    using var stream=new MemoryStream(new byte[]{1});
+    var file=new Microsoft.AspNetCore.Http.FormFile(stream,0,1,"image","test.jpg"){Headers=new Microsoft.AspNetCore.Http.HeaderDictionary(),ContentType="image/jpeg"};
+    var result=(Microsoft.AspNetCore.Mvc.ObjectResult)await controller.AnalyzeFood(file,14,default);
+    Assert(result.StatusCode==503 && result.Value!.ToString()!.Contains("token-per-minute limit") && context.Response.Headers.RetryAfter=="125");
+});
 int failed=0;foreach(var (name,action) in tests){try{await action();Console.WriteLine("PASS "+name);}catch(Exception ex){failed++;Console.WriteLine("FAIL "+name+"\n"+ex);}}
 Console.WriteLine($"{tests.Count-failed}/{tests.Count} passed");return failed==0?0:1;
 static HttpResponseMessage Json(string text)=>new(HttpStatusCode.OK){Content=new StringContent(text,Encoding.UTF8,"application/json")};

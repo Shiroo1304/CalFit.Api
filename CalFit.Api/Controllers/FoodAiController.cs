@@ -73,8 +73,11 @@ public class FoodAiController : ControllerBase
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { return StatusCode(504, "Nutrition provider timed out."); }
         catch (InvalidOperationException) { return StatusCode(503, "Nutrition provider is not configured."); }
-        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
-        { Response.Headers.RetryAfter = "60"; return StatusCode(503, "Nutrition provider rate limit reached. Try again later."); }
+        catch (FoodProviderRateLimitException ex)
+        {
+            if (ex.RetrySeconds is int seconds) Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return StatusCode(503, ex.UserMessage);
+        }
         catch (HttpRequestException)
         {
             return StatusCode(502,
