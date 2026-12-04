@@ -29,6 +29,10 @@ builder.Services.AddHttpClient<FoodAiService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(90);
 });
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<NutritionEstimateProtector>();
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<UsdaFoodService>(client => client.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddOpenApi();
 

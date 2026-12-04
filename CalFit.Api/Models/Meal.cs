@@ -1,8 +1,19 @@
-﻿namespace CalFit.Api.Models
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json;
+namespace CalFit.Api.Models
 {
     public class Meal
     {
         public int Id { get; set; }
+        public string? ScanId { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? NutritionJson { get; set; }
+        [NotMapped]
+        public NutritionSnapshot? Nutrition
+        {
+            get => NutritionJson == null ? null : JsonSerializer.Deserialize<NutritionSnapshot>(NutritionJson, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            set => NutritionJson = value == null ? null : JsonSerializer.Serialize(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
         public int UserId { get; set; }
         public string FoodName { get; set; } = String.Empty; 
         public string MealType { get; set; } = String.Empty;   
